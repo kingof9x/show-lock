@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command};
+use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
@@ -40,12 +41,23 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::overlay::{EXIT_NO_PASSWORD, EXIT_UNLOCKED};
-use super::{accessibility, wide};
+use super::{accessibility, camera, wide};
 use crate::config::Config;
+use crate::presence::Status;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY_EXIT: u32 = WM_APP + 2;
 const WM_SETTINGS_EXIT: u32 = WM_APP + 3;
+/// From the walk-away watcher: lock now.
+const WM_AWAY_LOCK: u32 = WM_APP + 4;
+/// From the walk-away watcher: wparam is one of the AWAY_* codes.
+const WM_AWAY_STATUS: u32 = WM_APP + 5;
+const AWAY_WATCHING: usize = 0;
+const AWAY_CANT_TELL: usize = 1;
+/// Seconds of "can't tell" before the tray says the camera isn't working
+/// (the first frames after the camera starts are often dark).
+const CANT_TELL_GRACE: u32 = 10;
+const WTS_SESSION_LOCK: usize = 0x7;
 const WTS_SESSION_UNLOCK: usize = 0x8;
 const HOTKEY_ID: i32 = 1;
 const MENU_LOCK: usize = 1;
@@ -62,6 +74,12 @@ struct State {
     settings_open: bool,
     hotkey_ok: bool,
     taskbar_created: u32,
+    /// The walk-away watcher, while that setting is on.
+    watcher: Option<Arc<camera::Control>>,
+    /// The watcher can't use the camera (shown in the tray).
+    away_cant_tell: bool,
+    /// Windows' own lock screen is up.
+    windows_locked: bool,
 }
 
 thread_local! {
@@ -97,6 +115,9 @@ pub fn run() {
             settings_open: false,
             hotkey_ok: false,
             taskbar_created,
+            watcher: None,
+            away_cant_tell: false,
+            windows_locked: false,
         })
     });
     unsafe {
@@ -104,6 +125,7 @@ pub fn run() {
     }
     add_icon();
     register_hotkey();
+    sync_watcher();
     if !with_state(|s| s.config.has_password()).unwrap_or(false) {
         open_settings();
     } else if !with_state(|s| s.hotkey_ok).unwrap_or(true) {
@@ -166,7 +188,17 @@ unsafe extern "system" fn wnd_proc(
         },
         WM_OVERLAY_EXIT => overlay_exited(wparam as u32),
         WM_SETTINGS_EXIT => settings_closed(),
-        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_UNLOCK => disarm(),
+        WM_AWAY_LOCK => away_lock(),
+        WM_AWAY_STATUS => away_status(wparam),
+        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_UNLOCK => {
+            with_state(|s| s.windows_locked = false);
+            disarm();
+            sync_watcher();
+        }
+        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_LOCK => {
+            with_state(|s| s.windows_locked = true);
+            sync_watcher();
+        }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => {
             if with_state(|s| s.taskbar_created == msg).unwrap_or(false) {
@@ -275,6 +307,7 @@ fn start_overlay() {
                 s.disarming = false;
                 s.saved_accessibility = Some(saved);
             });
+            sync_watcher();
         }
         Err(_) => {
             accessibility::restore(&saved);
@@ -329,6 +362,7 @@ fn overlay_exited(code: u32) {
         accessibility::restore(&saved);
     }
     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    sync_watcher();
     if disarming || code == EXIT_UNLOCKED as u32 {
         return;
     }
@@ -362,6 +396,7 @@ fn open_settings() {
         let hwnd = with_state(|s| s.hwnd as isize).unwrap_or(0);
         watch_process(&child, hwnd, WM_SETTINGS_EXIT);
         with_state(|s| s.settings_open = true);
+        sync_watcher();
         // The child is reaped by the watcher's handle; dropping ours is fine.
         drop(child);
     }
@@ -373,7 +408,96 @@ fn settings_closed() {
         s.config = Config::load();
     });
     register_hotkey();
+    sync_watcher();
     update_tip();
+}
+
+// ---- walk-away lock ---------------------------------------------------------
+
+/// Start, stop, pause or resume the walk-away watcher to match the settings
+/// and what's happening. It is paused while locked, by us or by Windows
+/// (the camera never plays any part in unlocking), and while the settings
+/// window has the camera.
+fn sync_watcher() {
+    with_state(|s| {
+        let wanted = s.config.away_lock && s.config.has_password();
+        let paused = s.overlay.is_some() || s.settings_open || s.windows_locked;
+        match (&s.watcher, wanted) {
+            (Some(w), true) => {
+                w.set_paused(paused);
+                w.set_away_secs(s.config.away_lock_secs);
+            }
+            (Some(w), false) => {
+                w.stop();
+                s.watcher = None;
+                s.away_cant_tell = false;
+            }
+            (None, true) => {
+                let hwnd = s.hwnd as isize;
+                let mut cant_tell_for = 0u32;
+                let mut reported = None;
+                s.watcher = Some(camera::spawn(
+                    s.config.away_lock_secs,
+                    paused,
+                    move |status| {
+                        let code = match status {
+                            None => {
+                                cant_tell_for = 0;
+                                AWAY_WATCHING
+                            }
+                            Some(Status::CantTell) => {
+                                cant_tell_for = cant_tell_for.saturating_add(1);
+                                if cant_tell_for < CANT_TELL_GRACE {
+                                    return;
+                                }
+                                AWAY_CANT_TELL
+                            }
+                            Some(_) => {
+                                cant_tell_for = 0;
+                                AWAY_WATCHING
+                            }
+                        };
+                        if reported != Some(code) {
+                            reported = Some(code);
+                            unsafe { PostMessageW(hwnd as HWND, WM_AWAY_STATUS, code, 0) };
+                        }
+                    },
+                    move || unsafe {
+                        PostMessageW(hwnd as HWND, WM_AWAY_LOCK, 0, 0);
+                    },
+                ));
+            }
+            (None, false) => {}
+        }
+    });
+    update_tip();
+}
+
+/// The watcher saw nobody and no input for the set time.
+fn away_lock() {
+    // Only acts if still wanted and not already locked; `lock` does the rest.
+    let go = with_state(|s| s.watcher.is_some() && s.overlay.is_none() && !s.settings_open)
+        .unwrap_or(false);
+    if go {
+        lock();
+    }
+}
+
+fn away_status(code: usize) {
+    let newly_broken = with_state(|s| {
+        let cant_tell = code == AWAY_CANT_TELL && s.watcher.is_some();
+        let newly = cant_tell && !s.away_cant_tell;
+        s.away_cant_tell = cant_tell;
+        newly
+    })
+    .unwrap_or(false);
+    update_tip();
+    if newly_broken {
+        notify(
+            "Walk-away lock can't see",
+            "The camera is missing, busy, covered or blocked, so Show Lock won't lock on its own. The shortcut still works.",
+        );
+    }
 }
 
 fn register_hotkey() {
@@ -410,11 +534,18 @@ fn icon_data(s: &State) -> NOTIFYICONDATAW {
 }
 
 fn tip_text(s: &State) -> String {
-    if s.config.has_password() {
-        format!("Show Lock: press {} to lock", s.config.hotkey.label())
-    } else {
-        "Show Lock: set a password to start".into()
+    if !s.config.has_password() {
+        return "Show Lock: set a password to start".into();
     }
+    let mut tip = format!("Show Lock: press {} to lock", s.config.hotkey.label());
+    if s.watcher.is_some() {
+        tip.push_str(if s.away_cant_tell {
+            "\nWalk-away lock: can't use the camera"
+        } else {
+            "\nWalk-away lock: on"
+        });
+    }
+    tip
 }
 
 fn copy_into(dst: &mut [u16], text: &str) {

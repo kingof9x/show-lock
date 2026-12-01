@@ -1,6 +1,7 @@
 //! Everything that only exists on Windows.
 
 pub mod accessibility;
+pub mod camera;
 pub mod capture;
 pub mod fingerprint;
 pub mod guard;

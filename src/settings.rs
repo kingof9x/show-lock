@@ -5,13 +5,14 @@ use std::sync::mpsc::{self, Receiver};
 use eframe::egui::{self, Color32, RichText, Vec2};
 
 use crate::config::{Config, Hotkey, MIN_PASSWORD_LEN};
-use crate::platform;
+use crate::platform::{self, PresenceTest};
+use crate::presence::Status;
 
 pub fn run() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Show Lock settings")
-            .with_inner_size([460.0, 650.0])
+            .with_inner_size([460.0, 820.0])
             .with_resizable(false)
             .with_icon(egui::IconData {
                 rgba: crate::icon::padlock_rgba(64, [90, 140, 255]),
@@ -39,6 +40,9 @@ struct Settings {
     hello_rx: Option<Receiver<bool>>,
     status: Option<(String, bool)>,
     frames: u32,
+    /// Live camera check while the walk-away lock is ticked.
+    away_test: Option<PresenceTest>,
+    away_seen: Status,
 }
 
 enum HelloStatus {
@@ -62,6 +66,8 @@ impl Settings {
             hello_rx: Some(rx),
             status: None,
             frames: 0,
+            away_test: None,
+            away_seen: Status::Starting,
         }
     }
 
@@ -102,6 +108,8 @@ impl eframe::App for Settings {
                     .request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
+
+        self.update_away_test(ui.ctx());
 
         egui::Frame::central_panel(ui.style()).inner_margin(24).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
@@ -149,6 +157,20 @@ impl eframe::App for Settings {
                 };
             });
 
+            section(ui, "Walk-away lock", |ui| {
+                ui.checkbox(&mut self.config.away_lock, "Lock when I walk away (uses the camera)");
+                ui.horizontal(|ui| {
+                    ui.label("Lock after");
+                    ui.add(egui::DragValue::new(&mut self.config.away_lock_secs).range(10..=600).suffix(" s"));
+                    ui.label("with nobody in view and no typing or mouse");
+                });
+                ui.label(RichText::new("The camera light stays on while this is on. Each picture is checked on this PC and thrown away: nothing is saved or sent. If the camera is covered, busy or missing, Show Lock won't lock on its own. It never locks while this window is open.").small().color(Color32::GRAY));
+                if self.config.away_lock {
+                    let (text, color) = away_line(self.away_test.is_some(), self.away_seen, self.config.away_lock_secs);
+                    ui.label(RichText::new(text).color(color));
+                }
+            });
+
             section(ui, "Options", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Hide the password box after");
@@ -175,6 +197,52 @@ impl eframe::App for Settings {
             }
         });
         crate::preview::dev_screenshot(ui.ctx(), &mut self.frames);
+    }
+}
+
+impl Settings {
+    /// Run the camera check only while the box is ticked (camera light off otherwise).
+    fn update_away_test(&mut self, ctx: &egui::Context) {
+        match (&self.away_test, self.config.away_lock) {
+            (None, true) => {
+                self.away_test = PresenceTest::start(self.config.away_lock_secs);
+                self.away_seen = Status::Starting;
+            }
+            (Some(_), false) => self.away_test = None,
+            _ => {}
+        }
+        if let Some(test) = &self.away_test {
+            test.set_away_secs(self.config.away_lock_secs);
+            while let Ok(s) = test.rx.try_recv() {
+                self.away_seen = s;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+}
+
+/// The live "I can see you" line.
+fn away_line(running: bool, seen: Status, secs: u32) -> (String, Color32) {
+    let green = Color32::from_rgb(120, 200, 140);
+    let amber = Color32::from_rgb(230, 180, 90);
+    let red = Color32::from_rgb(255, 120, 120);
+    if !running {
+        return (
+            "The camera check only runs on Windows.".into(),
+            Color32::GRAY,
+        );
+    }
+    match seen {
+        Status::Starting => ("Starting the camera…".into(), Color32::GRAY),
+        Status::Present => ("● I can see you.".into(), green),
+        Status::Away(d) => (
+            format!("● I can't see you ({} s of {secs} s).", d.as_secs()),
+            amber,
+        ),
+        Status::CantTell => (
+            "● Can't tell: the camera is missing, busy, covered or blocked (Windows Settings > Privacy > Camera). It won't lock like this.".into(),
+            red,
+        ),
     }
 }
 

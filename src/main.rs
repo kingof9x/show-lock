@@ -11,11 +11,12 @@
 
 mod blur;
 mod config;
+#[cfg(any(windows, test))]
+mod detector;
 mod icon;
 mod keys;
 mod lockscreen;
 mod platform;
-#[allow(dead_code)] // Used once the camera watcher lands.
 mod presence;
 mod preview;
 mod settings;

@@ -15,6 +15,9 @@
 //!
 //! Pure logic with no camera, so it is tested on any OS.
 
+// Off Windows only the settings window uses it (for its status line).
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::time::{Duration, Instant};
 
 /// What one camera check found.
