@@ -25,6 +25,10 @@ pub struct Config {
     pub hotkey: Hotkey,
     /// Seconds without input before the password prompt fades away again.
     pub prompt_timeout_secs: u32,
+    /// Lock when the camera sees nobody and there's been no input (off by default).
+    pub away_lock: bool,
+    /// Seconds of "nobody there and no input" before the walk-away lock.
+    pub away_lock_secs: u32,
 }
 
 impl Default for Config {
@@ -34,6 +38,8 @@ impl Default for Config {
             windows_hello: true,
             hotkey: Hotkey::default(),
             prompt_timeout_secs: 30,
+            away_lock: false,
+            away_lock_secs: 30,
         }
     }
 }
@@ -216,6 +222,9 @@ mod tests {
         let partial: Config = toml::from_str("windows_hello = false").unwrap();
         assert_eq!(partial.hotkey, Hotkey::default());
         assert_eq!(partial.prompt_timeout_secs, 30);
+        // The walk-away lock stays off for existing settings files.
+        assert!(!partial.away_lock);
+        assert_eq!(partial.away_lock_secs, 30);
     }
 
     #[test]
