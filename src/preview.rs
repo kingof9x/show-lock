@@ -61,7 +61,7 @@ impl eframe::App for Preview {
 /// that picture instead.
 fn background(mode: Background) -> blur::Image {
     let finish = |bgra: &[u8], w: usize, h: usize| match mode {
-        Background::Blur => blur::blurred_background(bgra, w, h),
+        Background::Blur | Background::Still => blur::blurred_background(bgra, w, h),
         Background::Wallpaper => blur::Image {
             width: w,
             height: h,
@@ -78,7 +78,7 @@ fn background(mode: Background) -> blur::Image {
     }
     #[cfg(windows)]
     match mode {
-        Background::Blur => {
+        Background::Blur | Background::Still => {
             if let Some(shot) = crate::win::capture::primary_screenshot() {
                 return finish(&shot.bgra, shot.width, shot.height);
             }

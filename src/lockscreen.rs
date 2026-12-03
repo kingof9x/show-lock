@@ -52,6 +52,8 @@ const ERROR: Color32 = Color32::from_rgb(255, 110, 110);
 pub struct LockScreen {
     background: Option<TextureHandle>,
     background_image: Option<Image>,
+    /// New background pictures, for the live background.
+    live: Option<Receiver<Image>>,
     password_hash: Option<String>,
     timeout: Duration,
     started: Instant,
@@ -88,6 +90,7 @@ impl LockScreen {
         Self {
             background: None,
             background_image: background,
+            live: None,
             password_hash,
             timeout,
             started: now,
@@ -107,6 +110,12 @@ impl LockScreen {
             unlocked: false,
             focus_password: false,
         }
+    }
+
+    /// Keep replacing the background with pictures from `frames`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_live(&mut self, frames: Receiver<Image>) {
+        self.live = Some(frames);
     }
 
     /// Open the password box straight away (used by `--preview`).
@@ -145,10 +154,22 @@ impl LockScreen {
     }
 
     fn load_background(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.live {
+            if let Some(img) = rx.try_iter().last() {
+                self.background_image = Some(img);
+            }
+        }
         if let Some(img) = self.background_image.take() {
             let color =
                 egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
-            self.background = Some(ctx.load_texture("background", color, TextureOptions::LINEAR));
+            match &mut self.background {
+                // Reuse the texture for live frames.
+                Some(tex) => tex.set(color, TextureOptions::LINEAR),
+                None => {
+                    self.background =
+                        Some(ctx.load_texture("background", color, TextureOptions::LINEAR))
+                }
+            }
         }
     }
 

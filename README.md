@@ -7,8 +7,8 @@ show or presentation on a projector. Show Lock locks the laptop's own screen ins
 and leaves the other displays playing, untouched and unusable until you unlock.
 
 - **Lock** with a shortcut (Ctrl+Alt+L by default) or from the tray icon.
-- **Main screen**: a blurred picture of what was there, or just your desktop
-  wallpaper (pick in Settings). Any key or mouse movement shows a small password box.
+- **Main screen**: what was there, blurred and still moving (or a still picture, or just your desktop
+  wallpaper: pick in Settings). Any key or mouse movement shows a small password box.
 - **Unlock** with your Show Lock password (separate from your Windows password) or
   your fingerprint (Windows Hello).
 - **Other screens** keep showing what they were showing, but clicks and touches there

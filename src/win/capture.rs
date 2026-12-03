@@ -3,8 +3,9 @@
 use windows_sys::Win32::Foundation::{LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO, SRCCOPY,
+    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject,
+    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    DIB_RGB_COLORS, HALFTONE, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
@@ -54,19 +55,40 @@ pub fn monitors() -> (RECT, Vec<RECT>) {
 
 /// A copy of what the main screen shows right now.
 pub fn primary_screenshot() -> Option<Shot> {
+    grab(None)
+}
+
+/// The same, shrunk by Windows so its longest side is at most `max_side`
+/// (much cheaper, for the live background).
+pub fn primary_small(max_side: i32) -> Option<Shot> {
+    grab(Some(max_side))
+}
+
+fn grab(max_side: Option<i32>) -> Option<Shot> {
     let (r, _) = monitors();
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if w <= 0 || h <= 0 {
+    let (sw, sh) = (r.right - r.left, r.bottom - r.top);
+    if sw <= 0 || sh <= 0 {
         return None;
     }
+    let scale = max_side.map_or(1.0, |m| (m as f32 / sw.max(sh) as f32).min(1.0));
+    let (w, h) = (
+        ((sw as f32 * scale) as i32).max(1),
+        ((sh as f32 * scale) as i32).max(1),
+    );
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let mem = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old = SelectObject(mem, bmp);
-        let copied = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY | CAPTUREBLT) != 0;
+        let copied = if (w, h) == (sw, sh) {
+            BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY | CAPTUREBLT) != 0
+        } else {
+            // (No CAPTUREBLT: done ten times a second it makes the mouse
+            // pointer flicker.)
+            SetStretchBltMode(mem, HALFTONE);
+            StretchBlt(mem, 0, 0, w, h, screen, r.left, r.top, sw, sh, SRCCOPY) != 0
+        };
         SelectObject(mem, old);
-
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
