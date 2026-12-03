@@ -41,6 +41,9 @@ struct Settings {
     hello_rx: Option<Receiver<bool>>,
     status: Option<(String, bool)>,
     frames: u32,
+    /// The walk-away watcher's last status, and when it was read.
+    away: Option<crate::away::Status>,
+    away_read: Option<std::time::Instant>,
 }
 
 enum HelloStatus {
@@ -64,6 +67,8 @@ impl Settings {
             hello_rx: Some(rx),
             status: None,
             frames: 0,
+            away: None,
+            away_read: None,
         }
     }
 
@@ -79,6 +84,7 @@ impl Settings {
         config.save()?;
         platform::set_startup(self.startup)?;
         self.config = config;
+        platform::settings_saved();
         self.new_password.clear();
         self.confirm.clear();
         Ok(())
@@ -180,7 +186,11 @@ impl eframe::App for Settings {
                     ui.label(RichText::new("Your other screens keep showing what they were showing.").small().color(Color32::GRAY));
                 });
 
-                section(ui, "Lock shortcut", |ui| {
+                section(ui, "Walk-away lock", |ui| {
+                self.away_ui(ui);
+            });
+
+            section(ui, "Lock shortcut", |ui| {
                     let hk = &mut self.config.hotkey;
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut hk.ctrl, "Ctrl");
@@ -210,6 +220,43 @@ impl eframe::App for Settings {
             });
         });
         crate::preview::dev_screenshot(ui.ctx(), &mut self.frames);
+    }
+}
+
+impl Settings {
+    fn away_ui(&mut self, ui: &mut egui::Ui) {
+        let grey = Color32::GRAY;
+        ui.checkbox(&mut self.config.away_lock, "Lock when I walk away (uses the camera)");
+        ui.horizontal(|ui| {
+            ui.label("After nobody is seen, and no key or mouse is used, for");
+            ui.add(egui::DragValue::new(&mut self.config.away_lock_secs).range(10..=600).suffix(" s"));
+        });
+        ui.label(RichText::new("About once a second the camera picture is checked for a person on the NPU, then thrown away. Nothing is saved or sent. The camera light stays on while it's watching. If it can't tell (camera covered, dark or busy), it never locks. It only ever locks, never unlocks.").small().color(grey));
+
+        // The live line, from the tray app's watcher.
+        if self.away_read.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
+            self.away = platform::away_status();
+            self.away_read = Some(std::time::Instant::now());
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let saved_on = Config::load().away_lock;
+        let (text, color) = match &self.away {
+            Some(st @ crate::away::Status::SeeYou) => (st.text(), Color32::from_rgb(120, 200, 140)),
+            Some(st @ crate::away::Status::CantSeeYou(_)) => (st.text(), Color32::from_rgb(120, 170, 255)),
+            Some(st @ crate::away::Status::Starting(_)) => (st.text(), grey),
+            Some(st) => (st.text(), Color32::from_rgb(230, 180, 90)),
+            None if !cfg!(windows) => ("Only works on Windows.".into(), grey),
+            None if saved_on => ("Not watching right now (Show Lock isn't running in the tray, or the screen is locked).".into(), grey),
+            None if self.config.away_lock => ("Click Save to start watching.".into(), grey),
+            None => ("Off.".into(), grey),
+        };
+        ui.label(RichText::new(text).color(color));
+        if self.config.away_lock {
+            let model = self.config.away_model_path();
+            if !model.exists() {
+                ui.label(RichText::new(format!("Model not found. Copy yolox-s-int8.onnx to {}", model.display())).small().color(Color32::from_rgb(255, 120, 120)));
+            }
+        }
     }
 }
 

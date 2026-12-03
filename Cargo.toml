@@ -21,7 +21,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_Memory",
     "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
@@ -34,6 +36,12 @@ windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI
 windows-future = "0.3"
 # The lock screen's native window handle, from eframe.
 raw-window-handle = "0.6"
+# Walk-away lock: AMD's ONNX Runtime (loaded from the Ryzen AI install, nothing
+# downloaded or shipped) and the camera. Same versions and set-up as Toast's.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "vitis", "api-18"] }
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }
+# Already built for eframe; "jpeg" reads cameras that only give MJPEG.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # Lets `--preview` open a window on Linux too (development only).
