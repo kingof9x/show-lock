@@ -27,6 +27,13 @@ pub struct Config {
     pub prompt_timeout_secs: u32,
     /// What the main screen shows behind the password prompt.
     pub background: Background,
+    /// Lock when the camera sees nobody (and there's no input) for a while.
+    pub away_lock: bool,
+    /// How long nobody must be seen, and no key or mouse used, before that.
+    pub away_lock_secs: u32,
+    /// The person-finding model. Empty means `models\yolox-s-int8.onnx`
+    /// next to the settings file.
+    pub away_model: String,
 }
 
 /// What the main screen shows while locked. Other screens always keep
@@ -49,6 +56,9 @@ impl Default for Config {
             hotkey: Hotkey::default(),
             prompt_timeout_secs: 30,
             background: Background::Blur,
+            away_lock: false,
+            away_lock_secs: 30,
+            away_model: String::new(),
         }
     }
 }
@@ -142,6 +152,22 @@ impl Config {
         base.join("show-lock").join("config.toml")
     }
 
+    /// The folder holding the settings file.
+    pub fn folder() -> PathBuf {
+        let path = Self::path();
+        path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
+    /// The walk-away lock's model file.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn away_model_path(&self) -> PathBuf {
+        if self.away_model.trim().is_empty() {
+            Self::folder().join("models").join("yolox-s-int8.onnx")
+        } else {
+            PathBuf::from(self.away_model.trim())
+        }
+    }
+
     /// Load settings; a missing or unreadable file gives the defaults.
     pub fn load() -> Self {
         std::fs::read_to_string(Self::path())
@@ -233,6 +259,8 @@ mod tests {
         assert_eq!(partial.hotkey, Hotkey::default());
         assert_eq!(partial.prompt_timeout_secs, 30);
         assert_eq!(partial.background, Background::Blur);
+        assert!(!partial.away_lock, "the walk-away lock is off unless chosen");
+        assert_eq!(partial.away_lock_secs, 30);
         assert!(text.contains("background = \"wallpaper\""));
     }
 

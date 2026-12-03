@@ -46,7 +46,16 @@ use crate::config::Config;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OVERLAY_EXIT: u32 = WM_APP + 2;
 const WM_SETTINGS_EXIT: u32 = WM_APP + 3;
+const WM_AWAY_EXIT: u32 = WM_APP + 4;
+/// Posted by the settings window after saving.
+pub const WM_CONFIG_CHANGED: u32 = WM_APP + 5;
+pub const TRAY_CLASS: &str = "ShowLockTray";
+const WTS_SESSION_LOCK: usize = 0x7;
 const WTS_SESSION_UNLOCK: usize = 0x8;
+/// Refreshes the tip from the walk-away watcher's status.
+const TIMER_AWAY_STATUS: usize = 1;
+/// Restarts the walk-away watcher after it stopped unexpectedly.
+const TIMER_AWAY_RESTART: usize = 2;
 const HOTKEY_ID: i32 = 1;
 const MENU_LOCK: usize = 1;
 const MENU_SETTINGS: usize = 2;
@@ -62,6 +71,16 @@ struct State {
     settings_open: bool,
     hotkey_ok: bool,
     taskbar_created: u32,
+    /// The walk-away lock's camera watcher, while it runs.
+    away: Option<Child>,
+    /// Windows' own lock screen is up.
+    windows_locked: bool,
+    /// Why the walk-away lock isn't working, already shown as a notification.
+    away_told: Option<String>,
+    /// The watcher's last status, for the tip.
+    away_status: Option<crate::away::Status>,
+    /// How many times in a row the watcher stopped by itself.
+    away_crashes: u32,
 }
 
 thread_local! {
@@ -97,6 +116,11 @@ pub fn run() {
             settings_open: false,
             hotkey_ok: false,
             taskbar_created,
+            away: None,
+            windows_locked: false,
+            away_told: None,
+            away_status: None,
+            away_crashes: 0,
         })
     });
     unsafe {
@@ -104,6 +128,7 @@ pub fn run() {
     }
     add_icon();
     register_hotkey();
+    sync_away();
     if !with_state(|s| s.config.has_password()).unwrap_or(false) {
         open_settings();
     } else if !with_state(|s| s.hotkey_ok).unwrap_or(true) {
@@ -126,7 +151,7 @@ pub fn run() {
 unsafe fn create_window() -> HWND {
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
-        let class = wide("ShowLockTray");
+        let class = wide(TRAY_CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: module,
@@ -166,7 +191,23 @@ unsafe extern "system" fn wnd_proc(
         },
         WM_OVERLAY_EXIT => overlay_exited(wparam as u32),
         WM_SETTINGS_EXIT => settings_closed(),
-        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_UNLOCK => disarm(),
+        WM_AWAY_EXIT => away_exited(lparam as u32),
+        super::away::WM_AWAY_LOCK => away_lock(),
+        WM_CONFIG_CHANGED => config_changed(),
+        WM_TIMER if wparam == TIMER_AWAY_STATUS => away_status_tick(),
+        WM_TIMER if wparam == TIMER_AWAY_RESTART => {
+            unsafe { KillTimer(hwnd, TIMER_AWAY_RESTART) };
+            sync_away();
+        }
+        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_LOCK => {
+            with_state(|s| s.windows_locked = true);
+            sync_away();
+        }
+        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_UNLOCK => {
+            with_state(|s| s.windows_locked = false);
+            disarm();
+            sync_away();
+        }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => {
             if with_state(|s| s.taskbar_created == msg).unwrap_or(false) {
@@ -226,6 +267,7 @@ fn show_menu(hwnd: HWND) {
             MENU_LOCK => lock(),
             MENU_SETTINGS => open_settings(),
             MENU_QUIT => {
+                stop_away();
                 remove_icon();
                 DestroyWindow(hwnd);
             }
@@ -260,6 +302,8 @@ fn start_overlay() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    // The camera is off while locked: it can only ever cause a lock.
+    stop_away();
     let saved = accessibility::disable_shortcuts();
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
     match Command::new(exe)
@@ -279,6 +323,7 @@ fn start_overlay() {
         Err(_) => {
             accessibility::restore(&saved);
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            sync_away();
             // Couldn't show our lock screen: fall back to the Windows one.
             unsafe { LockWorkStation() };
         }
@@ -303,13 +348,14 @@ fn watch_process(child: &Child, hwnd: isize, msg: u32) {
         return;
     }
     let dup = dup as isize;
+    let pid = child.id() as LPARAM;
     std::thread::spawn(move || unsafe {
         let h = dup as HANDLE;
         WaitForSingleObject(h, INFINITE);
         let mut code = 1u32;
         GetExitCodeProcess(h, &mut code);
         CloseHandle(h);
-        PostMessageW(hwnd as HWND, msg, code as WPARAM, 0);
+        PostMessageW(hwnd as HWND, msg, code as WPARAM, pid);
     });
 }
 
@@ -329,6 +375,7 @@ fn overlay_exited(code: u32) {
         accessibility::restore(&saved);
     }
     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    sync_away();
     if disarming || code == EXIT_UNLOCKED as u32 {
         return;
     }
@@ -368,12 +415,149 @@ fn open_settings() {
 }
 
 fn settings_closed() {
-    with_state(|s| {
-        s.settings_open = false;
+    with_state(|s| s.settings_open = false);
+    config_changed();
+}
+
+/// The settings were saved: pick up the new shortcut and walk-away lock.
+fn config_changed() {
+    let restart = with_state(|s| {
+        let old = (s.config.away_lock, s.config.away_lock_secs, s.config.away_model.clone());
         s.config = Config::load();
-    });
+        s.away_crashes = 0;
+        s.away_told = None;
+        old != (s.config.away_lock, s.config.away_lock_secs, s.config.away_model.clone())
+    })
+    .unwrap_or(false);
     register_hotkey();
+    if restart {
+        // Start afresh with the new time or model.
+        stop_away();
+    }
+    sync_away();
     update_tip();
+}
+
+// ---- walk-away lock ------------------------------------------------------------
+//
+// The camera watcher is a child process (`--away`), so a crash in the
+// camera or AMD's NPU code can't take the tray app down. It runs only while
+// the feature is on and the screen is unlocked, and it can only ask for a
+// lock (`WM_AWAY_LOCK`), never unlock.
+
+/// Start or stop the watcher to match the settings and the lock state.
+fn sync_away() {
+    let Some((wanted, running, hwnd)) = with_state(|s| {
+        (
+            s.config.away_lock && s.config.has_password() && s.overlay.is_none() && !s.windows_locked,
+            s.away.is_some(),
+            s.hwnd,
+        )
+    }) else {
+        return;
+    };
+    if !wanted {
+        stop_away();
+        return;
+    }
+    if running {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if let Ok(child) = Command::new(exe)
+        .arg("--away")
+        .arg(std::process::id().to_string())
+        .arg((hwnd as isize).to_string())
+        .spawn()
+    {
+        watch_process(&child, hwnd as isize, WM_AWAY_EXIT);
+        with_state(|s| {
+            s.away = Some(child);
+            s.away_status = Some(crate::away::Status::Starting("starting…".into()));
+        });
+        unsafe { SetTimer(hwnd, TIMER_AWAY_STATUS, 2000, None) };
+    }
+    update_tip();
+}
+
+fn stop_away() {
+    with_state(|s| {
+        if let Some(mut child) = s.away.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        s.away_status = None;
+        unsafe { KillTimer(s.hwnd, TIMER_AWAY_STATUS) };
+    });
+    update_tip();
+}
+
+/// The watcher asks for a lock. Only acted on if the feature is still on
+/// and nothing is locked; it never unlocks anything.
+fn away_lock() {
+    let ok = with_state(|s| s.config.away_lock && s.overlay.is_none() && s.away.is_some())
+        .unwrap_or(false);
+    if ok {
+        lock();
+    }
+}
+
+/// A watcher process ended. If it was ours and we didn't end it, restart it
+/// a little later (and less often each time).
+fn away_exited(pid: u32) {
+    let Some(crashes) = with_state(|s| {
+        if s.away.as_ref().map(Child::id) != Some(pid) {
+            return None;
+        }
+        if let Some(mut child) = s.away.take() {
+            let _ = child.wait();
+        }
+        s.away_crashes += 1;
+        s.away_status = Some(crate::away::Status::Broken(
+            "the camera watcher stopped unexpectedly; restarting it".into(),
+        ));
+        Some(s.away_crashes)
+    })
+    .flatten() else {
+        return;
+    };
+    update_tip();
+    let hwnd = with_state(|s| s.hwnd).unwrap_or(std::ptr::null_mut());
+    if crashes == 3 {
+        notify(
+            "Walk-away lock isn't working",
+            "Its camera watcher keeps stopping. Show Lock still locks with the shortcut.",
+        );
+    }
+    let delay = (10_000u32 << crashes.min(5)).min(600_000);
+    unsafe { SetTimer(hwnd, TIMER_AWAY_RESTART, delay, None) };
+}
+
+fn away_status_tick() {
+    let status = super::away::read_status();
+    let tell = with_state(|s| {
+        s.away.as_ref()?;
+        if let Some(st) = &status {
+            s.away_status = Some(st.clone());
+            if matches!(st, crate::away::Status::SeeYou | crate::away::Status::CantSeeYou(_)) {
+                s.away_crashes = 0;
+            }
+        }
+        match &status {
+            Some(crate::away::Status::Broken(why)) if s.away_told.as_deref() != Some(why) => {
+                s.away_told = Some(why.clone());
+                Some(why.clone())
+            }
+            _ => None,
+        }
+    })
+    .flatten();
+    update_tip();
+    if let Some(why) = tell {
+        notify("Walk-away lock can't work", &why);
+    }
 }
 
 fn register_hotkey() {
@@ -410,11 +594,15 @@ fn icon_data(s: &State) -> NOTIFYICONDATAW {
 }
 
 fn tip_text(s: &State) -> String {
-    if s.config.has_password() {
-        format!("Show Lock: press {} to lock", s.config.hotkey.label())
-    } else {
-        "Show Lock: set a password to start".into()
+    if !s.config.has_password() {
+        return "Show Lock: set a password to start".into();
     }
+    let mut tip = format!("Show Lock: press {} to lock", s.config.hotkey.label());
+    if let Some(st) = &s.away_status {
+        tip.push_str("\nWalk-away lock: ");
+        tip.push_str(&st.text());
+    }
+    tip
 }
 
 fn copy_into(dst: &mut [u16], text: &str) {

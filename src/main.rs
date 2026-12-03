@@ -6,9 +6,11 @@
 //! - `--overlay`: the lock screen itself (started by the tray app).
 //! - `--settings`: the settings window.
 //! - `--preview`: the lock screen in a normal window, nothing blocked.
+//! - `--away`: the walk-away lock's camera watcher (started by the tray app).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod away;
 mod blur;
 mod config;
 mod icon;
@@ -29,6 +31,8 @@ fn main() {
         "--settings" => settings::run(),
         #[cfg(windows)]
         "--overlay" => win::overlay::run(),
+        #[cfg(windows)]
+        "--away" => win::away::run(),
         #[cfg(windows)]
         "" => win::tray::run(),
         "--help" | "-h" => println!(

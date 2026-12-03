@@ -7,13 +7,26 @@ use eframe::egui::{self, Color32, RichText, Vec2};
 use crate::config::{Background, Config, Hotkey, MIN_PASSWORD_LEN};
 use crate::platform;
 
+/// The window's size when it was last closed, if any.
+fn saved_size() -> Option<[f32; 2]> {
+    let text = std::fs::read_to_string(size_file()).ok()?;
+    let mut it = text.split_whitespace().map(|n| n.parse::<f32>().ok());
+    let (w, h) = (it.next()??, it.next()??);
+    (w >= 300.0 && h >= 300.0 && w < 10000.0 && h < 10000.0).then_some([w, h])
+}
+
+fn size_file() -> std::path::PathBuf {
+    Config::folder().join("settings-window.txt")
+}
+
 pub fn run() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Show Lock settings")
-            // Small enough to fit a 1080p screen at 150% scaling; the
-            // options scroll if the window is smaller than they are.
-            .with_inner_size([480.0, 620.0])
+            // Small enough to fit a 1080p screen at 150% scaling (and shrunk
+            // to fit smaller screens on the first frame); the options
+            // scroll if the window is smaller than they are.
+            .with_inner_size(saved_size().unwrap_or([480.0, 620.0]))
             .with_min_inner_size([400.0, 360.0])
             .with_icon(egui::IconData {
                 rgba: crate::icon::padlock_rgba(64, [90, 140, 255]),
@@ -41,6 +54,21 @@ struct Settings {
     hello_rx: Option<Receiver<bool>>,
     status: Option<(String, bool)>,
     frames: u32,
+    /// The walk-away watcher's last status, and when it was read.
+    away: Option<crate::away::Status>,
+    away_read: Option<std::time::Instant>,
+    /// The settings as last saved, to spot unsaved changes.
+    saved: Config,
+    saved_startup: bool,
+    /// Closing was asked for while there were unsaved changes.
+    asking_to_close: bool,
+    /// The window has been fitted to the screen.
+    fitted: bool,
+    /// The window's current size, saved when it closes.
+    size: Option<[f32; 2]>,
+    /// Heights of the settings and of the button bar, last frame.
+    content_h: Option<f32>,
+    panel_h: Option<f32>,
 }
 
 enum HelloStatus {
@@ -55,15 +83,26 @@ impl Settings {
         std::thread::spawn(move || {
             let _ = tx.send(platform::hello_available());
         });
+        let config = Config::load();
+        let startup = platform::startup_enabled();
         Self {
-            config: Config::load(),
+            saved: config.clone(),
+            saved_startup: startup,
+            asking_to_close: false,
+            fitted: false,
+            size: None,
+            content_h: None,
+            panel_h: None,
+            config,
             new_password: String::new(),
             confirm: String::new(),
-            startup: platform::startup_enabled(),
+            startup,
             hello_status: HelloStatus::Checking,
             hello_rx: Some(rx),
             status: None,
             frames: 0,
+            away: None,
+            away_read: None,
         }
     }
 
@@ -78,10 +117,49 @@ impl Settings {
         config.hotkey.validate()?;
         config.save()?;
         platform::set_startup(self.startup)?;
+        self.saved = config.clone();
+        self.saved_startup = self.startup;
         self.config = config;
+        platform::settings_saved();
         self.new_password.clear();
         self.confirm.clear();
         Ok(())
+    }
+
+    fn unsaved(&self) -> bool {
+        !self.new_password.is_empty()
+            || !self.confirm.is_empty()
+            || self.config != self.saved
+            || self.startup != self.saved_startup
+    }
+
+    /// Size the window to show every setting (as far as the screen allows),
+    /// and remember its size.
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        let (inner, monitor) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().monitor_size));
+        if let Some(r) = inner {
+            self.size = Some([r.width(), r.height()]);
+        }
+        if self.fitted {
+            return;
+        }
+        // Wait until the settings have been laid out once.
+        let (Some(r), Some(m), Some(content), Some(panel)) =
+            (inner, monitor, self.content_h, self.panel_h)
+        else {
+            return;
+        };
+        self.fitted = true;
+        // Leave room for the title bar and the taskbar.
+        let (max_w, max_h) = (m.x - 40.0, m.y - 120.0);
+        let want_h = (content + panel + 2.0).min(max_h);
+        let want_w = r.width().min(max_w);
+        if (want_h - r.height()).abs() > 4.0 || want_w < r.width() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want_w, want_h)));
+            if r.top() + want_h > m.y - 60.0 || r.left() + want_w > m.x {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(20.0, 20.0)));
+            }
+        }
     }
 }
 
@@ -90,7 +168,20 @@ impl eframe::App for Settings {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some([w, h]) = self.size {
+            let _ = std::fs::create_dir_all(Config::folder());
+            let _ = std::fs::write(size_file(), format!("{w} {h}"));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.fit_window(ui.ctx());
+        // Don't lose a new password (or other changes) by closing the window.
+        if ui.ctx().input(|i| i.viewport().close_requested()) && self.unsaved() && !self.asking_to_close {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.asking_to_close = true;
+        }
         if let Some(rx) = &self.hello_rx {
             if let Ok(ok) = rx.try_recv() {
                 self.hello_status = if ok {
@@ -106,20 +197,41 @@ impl eframe::App for Settings {
         }
 
         // Save and Preview stay at the bottom, whatever the window size.
-        egui::Panel::bottom("actions")
+        let panel = egui::Panel::bottom("actions")
             .frame(
                 egui::Frame::side_top_panel(ui.style())
                     .inner_margin(egui::Margin::symmetric(24, 12)),
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                if self.asking_to_close {
+                    ui.label(RichText::new("You have changes that aren't saved.").strong().color(Color32::from_rgb(230, 180, 90)));
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Save and close").color(Color32::WHITE)).fill(Color32::from_rgb(70, 110, 210)).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                            match self.save() {
+                                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                Err(e) => {
+                                    self.status = Some((e, true));
+                                    self.asking_to_close = false;
+                                }
+                            }
+                        }
+                        if ui.add(egui::Button::new("Close without saving").min_size(Vec2::new(0.0, 34.0))).clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui.add(egui::Button::new("Keep editing").min_size(Vec2::new(0.0, 34.0))).clicked() {
+                            self.asking_to_close = false;
+                        }
+                    });
+                    return;
+                }
                 ui.horizontal(|ui| {
                     let save = egui::Button::new(RichText::new("Save").color(Color32::WHITE))
                         .fill(Color32::from_rgb(70, 110, 210))
                         .min_size(Vec2::new(110.0, 34.0));
                     if ui.add(save).clicked() {
                         self.status = Some(match self.save() {
-                            Ok(()) => ("Saved.".into(), false),
+                            Ok(()) => ("Saved. Your password and settings are stored.".into(), false),
                             Err(e) => (e, true),
                         });
                     }
@@ -143,8 +255,9 @@ impl eframe::App for Settings {
                     }));
                 }
             });
+        self.panel_h = Some(panel.response.rect.height());
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
             egui::Frame::central_panel(ui.style()).inner_margin(24).show(ui, |ui| {
@@ -155,11 +268,13 @@ impl eframe::App for Settings {
 
                 section(ui, "Password", |ui| {
                     if self.config.has_password() {
-                        ui.label(RichText::new("A password is set. Fill these in only to change it.").color(Color32::GRAY));
+                        ui.label(RichText::new("✔ A password is set.").strong().color(Color32::from_rgb(120, 200, 140)));
+                        ui.label(RichText::new("For your safety it is never shown here, so these boxes start empty. Fill them in only to change it.").color(Color32::GRAY));
                     } else {
                         ui.label(RichText::new("Choose the password that unlocks the lock screen. It is separate from your Windows password.").color(Color32::GRAY));
                     }
-                    password_field(ui, &mut self.new_password, "New password");
+                    let hint = if self.config.has_password() { "New password (leave empty to keep yours)" } else { "New password" };
+                    password_field(ui, &mut self.new_password, hint);
                     password_field(ui, &mut self.confirm, "Type it again");
                     ui.label(RichText::new(format!("At least {MIN_PASSWORD_LEN} characters.")).small().color(Color32::GRAY));
                 });
@@ -180,7 +295,11 @@ impl eframe::App for Settings {
                     ui.label(RichText::new("Your other screens keep showing what they were showing.").small().color(Color32::GRAY));
                 });
 
-                section(ui, "Lock shortcut", |ui| {
+                section(ui, "Walk-away lock", |ui| {
+                self.away_ui(ui);
+            });
+
+            section(ui, "Lock shortcut", |ui| {
                     let hk = &mut self.config.hotkey;
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut hk.ctrl, "Ctrl");
@@ -209,7 +328,45 @@ impl eframe::App for Settings {
 
             });
         });
+        self.content_h = Some(scroll.content_size.y);
         crate::preview::dev_screenshot(ui.ctx(), &mut self.frames);
+    }
+}
+
+impl Settings {
+    fn away_ui(&mut self, ui: &mut egui::Ui) {
+        let grey = Color32::GRAY;
+        ui.checkbox(&mut self.config.away_lock, "Lock when I walk away (uses the camera)");
+        ui.horizontal(|ui| {
+            ui.label("After nobody is seen, and no key or mouse is used, for");
+            ui.add(egui::DragValue::new(&mut self.config.away_lock_secs).range(10..=600).suffix(" s"));
+        });
+        ui.label(RichText::new("About once a second the camera picture is checked for a person on the NPU, then thrown away. Nothing is saved or sent. The camera light stays on while it's watching. If it can't tell (camera covered, dark or busy), it never locks. It only ever locks, never unlocks.").small().color(grey));
+
+        // The live line, from the tray app's watcher.
+        if self.away_read.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
+            self.away = platform::away_status();
+            self.away_read = Some(std::time::Instant::now());
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let saved_on = Config::load().away_lock;
+        let (text, color) = match &self.away {
+            Some(st @ crate::away::Status::SeeYou) => (st.text(), Color32::from_rgb(120, 200, 140)),
+            Some(st @ crate::away::Status::CantSeeYou(_)) => (st.text(), Color32::from_rgb(120, 170, 255)),
+            Some(st @ crate::away::Status::Starting(_)) => (st.text(), grey),
+            Some(st) => (st.text(), Color32::from_rgb(230, 180, 90)),
+            None if !cfg!(windows) => ("Only works on Windows.".into(), grey),
+            None if saved_on => ("Not watching right now (Show Lock isn't running in the tray, or the screen is locked).".into(), grey),
+            None if self.config.away_lock => ("Click Save to start watching.".into(), grey),
+            None => ("Off.".into(), grey),
+        };
+        ui.label(RichText::new(text).color(color));
+        if self.config.away_lock {
+            let model = self.config.away_model_path();
+            if !model.exists() {
+                ui.label(RichText::new("The first time, Show Lock fetches the person-finding model (about 36 MB) by itself. It also needs AMD's Ryzen AI Software 1.9, which is already on your laptop.").small().color(grey));
+            }
+        }
     }
 }
 
