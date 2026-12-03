@@ -142,6 +142,12 @@ impl Config {
         base.join("show-lock").join("config.toml")
     }
 
+    /// The folder holding the settings file.
+    pub fn folder() -> PathBuf {
+        let path = Self::path();
+        path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
     /// Load settings; a missing or unreadable file gives the defaults.
     pub fn load() -> Self {
         std::fs::read_to_string(Self::path())
