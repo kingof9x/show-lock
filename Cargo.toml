@@ -30,7 +30,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # WinRT, only for Windows Hello (UserConsentVerifier).
-windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_WinRT"] }
 windows-future = "0.3"
 # The lock screen's native window handle, from eframe.
 raw-window-handle = "0.6"

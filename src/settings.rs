@@ -4,14 +4,14 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText, Vec2};
 
-use crate::config::{Config, Hotkey, MIN_PASSWORD_LEN};
+use crate::config::{Background, Config, Hotkey, MIN_PASSWORD_LEN};
 use crate::platform;
 
 pub fn run() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Show Lock settings")
-            .with_inner_size([460.0, 650.0])
+            .with_inner_size([460.0, 760.0])
             .with_resizable(false)
             .with_icon(egui::IconData {
                 rgba: crate::icon::padlock_rgba(64, [90, 140, 255]),
@@ -128,6 +128,12 @@ impl eframe::App for Settings {
                     HelloStatus::Unavailable => ("Not set up on this PC (Windows Settings > Accounts > Sign-in options).", Color32::from_rgb(230, 180, 90)),
                 };
                 ui.label(RichText::new(text).small().color(color));
+            });
+
+            section(ui, "Main screen while locked", |ui| {
+                ui.radio_value(&mut self.config.background, Background::Blur, "Blurred picture of the screen");
+                ui.radio_value(&mut self.config.background, Background::Wallpaper, "Desktop wallpaper only");
+                ui.label(RichText::new("Your other screens keep showing what they were showing.").small().color(Color32::GRAY));
             });
 
             section(ui, "Lock shortcut", |ui| {

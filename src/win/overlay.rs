@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use super::{capture, guard, hello};
+use super::{capture, guard, hello, wallpaper};
 use crate::blur;
-use crate::config::Config;
+use crate::config::{Background, Config};
 use crate::lockscreen::LockScreen;
 
 pub const EXIT_UNLOCKED: i32 = 0;
@@ -23,10 +23,15 @@ pub fn run() {
         std::process::exit(EXIT_NO_PASSWORD)
     };
 
-    // Capture before our own window exists, so it isn't in the picture.
     let (primary, others) = capture::monitors();
-    let background =
-        capture::primary_screenshot().map(|s| blur::blurred_background(&s.bgra, s.width, s.height));
+    let background = match config.background {
+        // Capture before our own window exists, so it isn't in the picture.
+        Background::Blur => capture::primary_screenshot()
+            .map(|s| blur::blurred_background(&s.bgra, s.width, s.height)),
+        // Nothing from the screen at all; a plain colour if there's no
+        // wallpaper to show.
+        Background::Wallpaper => wallpaper::load(),
+    };
     guard::start(primary, others);
     watch_tray();
 

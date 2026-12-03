@@ -25,6 +25,20 @@ pub struct Config {
     pub hotkey: Hotkey,
     /// Seconds without input before the password prompt fades away again.
     pub prompt_timeout_secs: u32,
+    /// What the main screen shows behind the password prompt.
+    pub background: Background,
+}
+
+/// What the main screen shows while locked. Other screens always keep
+/// showing what they were showing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    /// A blurred picture of the screen as it was when it locked.
+    #[default]
+    Blur,
+    /// The desktop wallpaper, so nothing on the screen is shown at all.
+    Wallpaper,
 }
 
 impl Default for Config {
@@ -34,6 +48,7 @@ impl Default for Config {
             windows_hello: true,
             hotkey: Hotkey::default(),
             prompt_timeout_secs: 30,
+            background: Background::Blur,
         }
     }
 }
@@ -208,6 +223,7 @@ mod tests {
                 key: 'K',
             },
             windows_hello: false,
+            background: Background::Wallpaper,
             ..Config::default()
         };
         let text = toml::to_string_pretty(&c).unwrap();
@@ -216,6 +232,8 @@ mod tests {
         let partial: Config = toml::from_str("windows_hello = false").unwrap();
         assert_eq!(partial.hotkey, Hotkey::default());
         assert_eq!(partial.prompt_timeout_secs, 30);
+        assert_eq!(partial.background, Background::Blur);
+        assert!(text.contains("background = \"wallpaper\""));
     }
 
     #[test]
