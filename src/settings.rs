@@ -29,7 +29,7 @@ pub fn run() {
             .with_inner_size(saved_size().unwrap_or([480.0, 620.0]))
             .with_min_inner_size([400.0, 360.0])
             .with_icon(egui::IconData {
-                rgba: crate::icon::padlock_rgba(64, [90, 140, 255]),
+                rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
                 width: 64,
                 height: 64,
             }),

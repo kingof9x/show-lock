@@ -4,7 +4,7 @@
 # To publish a version: Actions tab > Build and release > Run workflow. The version box says
 # "next" (last release + 1); type a number to choose one (for example 1.2), or clear it to only
 # test the build. The workflow sets that version in the app, builds it, then creates the
-# release with Show-Lock-windows.zip attached. (Pushing a tag such as v1.2 also works.)
+# release with Show-Lock-Setup.exe (the installer) and Show-Lock-windows.zip attached. (Pushing a tag such as v1.2 also works.)
 #
 # The build is unsigned, so Windows shows SmartScreen the first time it runs.
 name: Build and release
@@ -113,6 +113,24 @@ jobs:
         with:
           name: Show-Lock-windows
           path: dist/Show Lock
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          # NSIS is on GitHub's Windows images; install it if this one hasn't got it.
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          # The app's version (set above for a release, 0.0.0 for a test build).
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist/setup | Out-Null
+          & $nsis /V2 "/DAPPEXE=$PWD\target\release\show-lock.exe" "/DVERSION=$v" "/DSRC=$PWD" "/DOUTFILE=$PWD\dist\setup\Show-Lock-Setup.exe" packaging\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Show-Lock-Setup
+          path: dist/setup/Show-Lock-Setup.exe
 
   release:
     needs: [version, windows]
@@ -132,12 +150,13 @@ jobs:
           echo "Publishing release $TAG"
           mkdir upload
           (cd dist-files/Show-Lock-windows && zip -qr "$GITHUB_WORKSPACE/upload/Show-Lock-windows.zip" .)
+          cp dist-files/Show-Lock-Setup/Show-Lock-Setup.exe upload/
           ls -la upload
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" upload/* -R "$REPO" --clobber
           else
             gh release create "$TAG" upload/* -R "$REPO" --target "$GITHUB_SHA" --title "Show Lock ${TAG#v}" \
-              --notes "Show-Lock-windows.zip: unzip and run Show Lock.exe. Unsigned, so Windows shows SmartScreen the first time."
+              --notes "Show-Lock-Setup.exe: the installer (Start menu shortcut, uninstall from Settings > Apps). Show-Lock-windows.zip: the same app without installing; unzip and run Show Lock.exe. Unsigned, so Windows shows SmartScreen the first time."
           fi
 
   build-passed:

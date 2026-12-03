@@ -14,4 +14,6 @@ and leaves the other displays playing, untouched and unusable until you unlock.
 - **Other screens** keep showing what they were showing, but clicks and touches there
   are ignored.
 
-Downloads are on the Releases page.
+Downloads are on the Releases page: **Show-Lock-Setup.exe** installs it (Start menu shortcut,
+uninstall from Settings > Apps), or **Show-Lock-windows.zip** runs it without installing.
+Show Lock lives in the system tray, by the clock; opening it again shows its settings.

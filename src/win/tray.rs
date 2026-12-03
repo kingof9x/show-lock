@@ -68,7 +68,8 @@ struct State {
     /// Set when we end the lock screen ourselves (Windows was unlocked).
     disarming: bool,
     saved_accessibility: Option<accessibility::Saved>,
-    settings_open: bool,
+    /// The settings window, while it's open (closed when Show Lock quits).
+    settings: Option<Child>,
     hotkey_ok: bool,
     taskbar_created: u32,
     /// The walk-away lock's camera watcher, while it runs.
@@ -113,7 +114,7 @@ pub fn run() {
             overlay: None,
             disarming: false,
             saved_accessibility: None,
-            settings_open: false,
+            settings: None,
             hotkey_ok: false,
             taskbar_created,
             away: None,
@@ -125,11 +126,15 @@ pub fn run() {
     });
     unsafe {
         WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        super::startup::refresh();
     }
     add_icon();
     register_hotkey();
     sync_away();
-    if !with_state(|s| s.config.has_password()).unwrap_or(false) {
+    // Opened by hand (not by Windows at sign-in): show the settings, so
+    // there's something to see. A first start always shows them.
+    let autostart = std::env::args().nth(1).as_deref() == Some(super::startup::AUTOSTART_ARG);
+    if !autostart || !with_state(|s| s.config.has_password()).unwrap_or(false) {
         open_settings();
     } else if !with_state(|s| s.hotkey_ok).unwrap_or(true) {
         let label = with_state(|s| s.config.hotkey.label()).unwrap_or_default();
@@ -146,6 +151,9 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
     }
+    // End the whole program here, whatever other threads (the process
+    // watchers) are still waiting.
+    std::process::exit(0);
 }
 
 unsafe fn create_window() -> HWND {
@@ -266,14 +274,24 @@ fn show_menu(hwnd: HWND) {
         match cmd {
             MENU_LOCK => lock(),
             MENU_SETTINGS => open_settings(),
-            MENU_QUIT => {
-                stop_away();
-                remove_icon();
-                DestroyWindow(hwnd);
-            }
+            MENU_QUIT => quit(hwnd),
             _ => {}
         }
     }
+}
+
+/// Quit: close everything Show Lock started (the settings window and the
+/// camera watcher), then end the tray app itself.
+fn quit(hwnd: HWND) {
+    stop_away();
+    with_state(|s| {
+        if let Some(mut child) = s.settings.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    });
+    remove_icon();
+    unsafe { DestroyWindow(hwnd) };
 }
 
 fn lock() {
@@ -402,20 +420,22 @@ fn open_settings() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if with_state(|s| s.settings_open).unwrap_or(false) {
+    if with_state(|s| s.settings.is_some()).unwrap_or(false) {
         return;
     }
     if let Ok(child) = Command::new(exe).arg("--settings").spawn() {
         let hwnd = with_state(|s| s.hwnd as isize).unwrap_or(0);
         watch_process(&child, hwnd, WM_SETTINGS_EXIT);
-        with_state(|s| s.settings_open = true);
-        // The child is reaped by the watcher's handle; dropping ours is fine.
-        drop(child);
+        with_state(|s| s.settings = Some(child));
     }
 }
 
 fn settings_closed() {
-    with_state(|s| s.settings_open = false);
+    with_state(|s| {
+        if let Some(mut child) = s.settings.take() {
+            let _ = child.wait();
+        }
+    });
     config_changed();
 }
 

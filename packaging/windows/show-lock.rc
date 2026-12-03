@@ -1,0 +1,5 @@
+// The Show Lock icon for Show Lock.exe (Explorer, taskbar, title bar). build.rs puts it in the exe.
+// show-lock.res is this file compiled, for the Microsoft linker. After changing the icon
+// (tools/make-icon.py), remake it with:
+//   x86_64-w64-mingw32-windres -O res packaging/windows/show-lock.rc packaging/windows/show-lock.res
+1 ICON "show-lock.ico"

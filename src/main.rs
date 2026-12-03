@@ -1,7 +1,7 @@
 //! Show Lock: a lock screen for Windows that leaves other displays playing.
 //!
 //! One program, several roles (picked by the first argument):
-//! - no argument: the tray app. Owns the shortcut, starts the lock screen and
+//! - no argument (or `--autostart`, from the start-up entry): the tray app. Owns the shortcut, starts the lock screen and
 //!   locks Windows for real if the lock screen ever dies unexpectedly.
 //! - `--overlay`: the lock screen itself (started by the tray app).
 //! - `--settings`: the settings window.
@@ -34,7 +34,7 @@ fn main() {
         #[cfg(windows)]
         "--away" => win::away::run(),
         #[cfg(windows)]
-        "" => win::tray::run(),
+        "" | win::startup::AUTOSTART_ARG => win::tray::run(),
         "--help" | "-h" => println!(
             "show-lock [--settings | --preview]\nWith no argument it starts in the system tray."
         ),
