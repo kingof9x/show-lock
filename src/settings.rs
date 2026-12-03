@@ -66,6 +66,9 @@ struct Settings {
     fitted: bool,
     /// The window's current size, saved when it closes.
     size: Option<[f32; 2]>,
+    /// Heights of the settings and of the button bar, last frame.
+    content_h: Option<f32>,
+    panel_h: Option<f32>,
 }
 
 enum HelloStatus {
@@ -88,6 +91,8 @@ impl Settings {
             asking_to_close: false,
             fitted: false,
             size: None,
+            content_h: None,
+            panel_h: None,
             config,
             new_password: String::new(),
             confirm: String::new(),
@@ -128,7 +133,8 @@ impl Settings {
             || self.startup != self.saved_startup
     }
 
-    /// Shrink the window to fit the screen, and remember its size.
+    /// Size the window to show every setting (as far as the screen allows),
+    /// and remember its size.
     fn fit_window(&mut self, ctx: &egui::Context) {
         let (inner, monitor) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().monitor_size));
         if let Some(r) = inner {
@@ -137,16 +143,22 @@ impl Settings {
         if self.fitted {
             return;
         }
-        let (Some(r), Some(m)) = (inner, monitor) else {
+        // Wait until the settings have been laid out once.
+        let (Some(r), Some(m), Some(content), Some(panel)) =
+            (inner, monitor, self.content_h, self.panel_h)
+        else {
             return;
         };
         self.fitted = true;
         // Leave room for the title bar and the taskbar.
         let (max_w, max_h) = (m.x - 40.0, m.y - 120.0);
-        if r.width() > max_w || r.height() > max_h {
-            let size = egui::vec2(r.width().min(max_w), r.height().min(max_h));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(20.0, 20.0)));
+        let want_h = (content + panel + 2.0).min(max_h);
+        let want_w = r.width().min(max_w);
+        if (want_h - r.height()).abs() > 4.0 || want_w < r.width() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want_w, want_h)));
+            if r.top() + want_h > m.y - 60.0 || r.left() + want_w > m.x {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(20.0, 20.0)));
+            }
         }
     }
 }
@@ -185,7 +197,7 @@ impl eframe::App for Settings {
         }
 
         // Save and Preview stay at the bottom, whatever the window size.
-        egui::Panel::bottom("actions")
+        let panel = egui::Panel::bottom("actions")
             .frame(
                 egui::Frame::side_top_panel(ui.style())
                     .inner_margin(egui::Margin::symmetric(24, 12)),
@@ -243,8 +255,9 @@ impl eframe::App for Settings {
                     }));
                 }
             });
+        self.panel_h = Some(panel.response.rect.height());
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
             egui::Frame::central_panel(ui.style()).inner_margin(24).show(ui, |ui| {
@@ -315,6 +328,7 @@ impl eframe::App for Settings {
 
             });
         });
+        self.content_h = Some(scroll.content_size.y);
         crate::preview::dev_screenshot(ui.ctx(), &mut self.frames);
     }
 }
