@@ -8,12 +8,12 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::blur;
-use crate::config::Config;
+use crate::config::{Background, Config};
 use crate::lockscreen::LockScreen;
 
 pub fn run() {
     let config = Config::load();
-    let background = background();
+    let background = background(config.background);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Show Lock preview")
@@ -56,15 +56,38 @@ impl eframe::App for Preview {
     }
 }
 
-/// The real screen on Windows; a colourful sample elsewhere. For checking
-/// the blur, `SHOW_LOCK_PREVIEW_PPM=screen.ppm` uses that picture instead.
-fn background() -> blur::Image {
+/// The real screen (blurred) or wallpaper on Windows; a colourful sample
+/// elsewhere. For checking the look, `SHOW_LOCK_PREVIEW_PPM=screen.ppm` uses
+/// that picture instead.
+fn background(mode: Background) -> blur::Image {
+    let finish = |bgra: &[u8], w: usize, h: usize| match mode {
+        Background::Blur => blur::blurred_background(bgra, w, h),
+        Background::Wallpaper => blur::Image {
+            width: w,
+            height: h,
+            rgba: bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0], 255])
+                .collect(),
+        },
+    };
     if let Some((w, h, bgra)) = std::env::var_os("SHOW_LOCK_PREVIEW_PPM").and_then(read_ppm) {
-        return blur::blurred_background(&bgra, w, h);
+        return finish(&bgra, w, h);
     }
     #[cfg(windows)]
-    if let Some(shot) = crate::win::capture::primary_screenshot() {
-        return blur::blurred_background(&shot.bgra, shot.width, shot.height);
+    match mode {
+        Background::Blur => {
+            if let Some(shot) = crate::win::capture::primary_screenshot() {
+                return finish(&shot.bgra, shot.width, shot.height);
+            }
+        }
+        Background::Wallpaper => {
+            if let Some(image) = crate::win::wallpaper::load() {
+                return image;
+            }
+        }
     }
     let (w, h) = (640usize, 400usize);
     let mut bgra = vec![0u8; w * h * 4];
@@ -72,8 +95,10 @@ fn background() -> blur::Image {
         for x in 0..w {
             let i = (y * w + x) * 4;
             let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
-            let window = (0.1..0.55).contains(&fx) && (0.15..0.7).contains(&fy);
-            let bar = fy > 0.92;
+            // The wallpaper sample has no windows or taskbar on it.
+            let wall = mode == Background::Wallpaper;
+            let window = !wall && (0.1..0.55).contains(&fx) && (0.15..0.7).contains(&fy);
+            let bar = !wall && fy > 0.92;
             let (r, g, b) = if bar {
                 (30.0, 30.0, 36.0)
             } else if window {
@@ -87,7 +112,7 @@ fn background() -> blur::Image {
             bgra[i + 3] = 255;
         }
     }
-    blur::blurred_background(&bgra, w, h)
+    finish(&bgra, w, h)
 }
 
 #[cfg(windows)]
