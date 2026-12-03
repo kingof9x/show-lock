@@ -51,10 +51,24 @@ pub fn run() {
     };
     let config = Config::load();
 
+    // Set up what's needed: AMD's toolkit must be installed already; the
+    // model is found or downloaded. Retried every minute until it works.
+    let model = config.away_model_path();
+    loop {
+        let ready = toolkit_installed()
+            .and_then(|()| ensure_model(&model, &|s| status.set(&Status::Starting(s.into()))));
+        match ready {
+            Ok(()) => break,
+            Err(e) => {
+                status.set(&Status::Broken(e));
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
     status.set(&Status::Starting(
         "Getting the NPU ready (the first time takes about 20 seconds)…".into(),
     ));
-    let mut session = match npu_session(&config.away_model_path()) {
+    let mut session = match npu_session(&model) {
         Ok(s) => s,
         Err(e) => {
             // Stay up showing why; the tray app ends us when it's not wanted.
@@ -238,6 +252,105 @@ fn environment() -> Result<Environment, String> {
         .with_name("show-lock")
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// AMD's Ryzen AI Software can't be installed for you (it is large and
+/// needs an AMD sign-in), so say clearly when it's missing.
+fn toolkit_installed() -> Result<(), String> {
+    let lib = deployment().join("onnxruntime.dll");
+    if lib.exists() {
+        Ok(())
+    } else {
+        Err(format!(
+            "AMD's Ryzen AI Software 1.9 isn't installed (no {}).",
+            lib.display()
+        ))
+    }
+}
+
+/// Where AMD publishes the model (Apache 2.0).
+const MODEL_URL: &str = "https://huggingface.co/amd/yolox-s/resolve/main/yolox-s-int8.onnx";
+/// Anything smaller isn't the real model (it is about 36 MB).
+const MODEL_MIN_BYTES: u64 = 1_000_000;
+
+fn good_model(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.len() >= MODEL_MIN_BYTES)
+}
+
+/// Make sure the model file is where it should be: copy it from the NPU
+/// proof-of-concept folder if it's there, otherwise download it once.
+fn ensure_model(path: &Path, say: &dyn Fn(&str)) -> Result<(), String> {
+    if good_model(path) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("couldn't make the folder {} ({e})", dir.display()))?;
+    }
+    let part = path.with_extension("onnx.part");
+    // A copy already on this PC.
+    for desktop in ["USERPROFILE", "OneDrive"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|d| PathBuf::from(d).join("Desktop"))
+    {
+        let found = desktop
+            .join("claud trusted folder")
+            .join("NPU")
+            .join("models")
+            .join("yolox-s-int8.onnx");
+        if good_model(&found) {
+            say("Copying the person-finding model…");
+            if std::fs::copy(&found, &part).is_ok() && std::fs::rename(&part, path).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    say("Downloading the person-finding model (about 36 MB, only once)…");
+    let _ = std::fs::remove_file(&part);
+    let result = download(MODEL_URL, &part);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!(
+            "couldn't download the person-finding model ({e}). Check the internet connection; it tries again every minute."
+        ));
+    }
+    if !good_model(&part) {
+        let _ = std::fs::remove_file(&part);
+        return Err("the downloaded model file is too small (the download went wrong). It tries again every minute.".into());
+    }
+    std::fs::rename(&part, path)
+        .map_err(|e| format!("couldn't save the model to {} ({e})", path.display()))
+}
+
+/// Download `url` to `to` with Windows' own downloader (no extra library).
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    let url = wide(url);
+    let to = wide(&to.display().to_string());
+    // On its own thread with its own COM set-up, so it can't clash with
+    // the camera's.
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::System::Com::Urlmon::URLDownloadToFileW;
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+        };
+        CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+        let hr = URLDownloadToFileW(
+            std::ptr::null_mut(),
+            url.as_ptr(),
+            to.as_ptr(),
+            0,
+            std::ptr::null_mut(),
+        );
+        CoUninitialize();
+        if hr == 0 {
+            Ok(())
+        } else {
+            Err(format!("error 0x{:08X}", hr as u32))
+        }
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the download stopped unexpectedly".into()))
 }
 
 fn npu_session(model_path: &Path) -> Result<Session, String> {

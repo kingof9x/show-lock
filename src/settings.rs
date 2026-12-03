@@ -350,7 +350,7 @@ impl Settings {
         if self.config.away_lock {
             let model = self.config.away_model_path();
             if !model.exists() {
-                ui.label(RichText::new(format!("Model not found. Copy yolox-s-int8.onnx to {}", model.display())).small().color(Color32::from_rgb(255, 120, 120)));
+                ui.label(RichText::new("The first time, Show Lock fetches the person-finding model (about 36 MB) by itself. It also needs AMD's Ryzen AI Software 1.9, which is already on your laptop.").small().color(grey));
             }
         }
     }
