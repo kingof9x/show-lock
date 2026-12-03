@@ -290,7 +290,8 @@ impl eframe::App for Settings {
                 });
 
                 section(ui, "Main screen while locked", |ui| {
-                    ui.radio_value(&mut self.config.background, Background::Blur, "Blurred picture of the screen");
+                    ui.radio_value(&mut self.config.background, Background::Blur, "The screen, blurred and live");
+                    ui.radio_value(&mut self.config.background, Background::Still, "A blurred still picture (uses less power)");
                     ui.radio_value(&mut self.config.background, Background::Wallpaper, "Desktop wallpaper only");
                     ui.label(RichText::new("Your other screens keep showing what they were showing.").small().color(Color32::GRAY));
                 });

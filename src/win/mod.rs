@@ -6,6 +6,7 @@ pub mod capture;
 pub mod fingerprint;
 pub mod guard;
 pub mod hello;
+pub mod live;
 pub mod overlay;
 pub mod startup;
 pub mod tray;

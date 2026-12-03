@@ -41,9 +41,12 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Background {
-    /// A blurred picture of the screen as it was when it locked.
+    /// The screen, blurred and live: it keeps moving, about ten times a
+    /// second (a still picture if live capture isn't possible).
     #[default]
     Blur,
+    /// A blurred still picture of the screen as it was when it locked.
+    Still,
     /// The desktop wallpaper, so nothing on the screen is shown at all.
     Wallpaper,
 }
@@ -262,6 +265,8 @@ mod tests {
         assert!(!partial.away_lock, "the walk-away lock is off unless chosen");
         assert_eq!(partial.away_lock_secs, 30);
         assert!(text.contains("background = \"wallpaper\""));
+        let still: Config = toml::from_str("background = \"still\"").unwrap();
+        assert_eq!(still.background, Background::Still);
     }
 
     #[test]

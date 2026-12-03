@@ -26,7 +26,7 @@ pub fn run() {
     let (primary, others) = capture::monitors();
     let background = match config.background {
         // Capture before our own window exists, so it isn't in the picture.
-        Background::Blur => capture::primary_screenshot()
+        Background::Blur | Background::Still => capture::primary_screenshot()
             .map(|s| blur::blurred_background(&s.bgra, s.width, s.height)),
         // Nothing from the screen at all; a plain colour if there's no
         // wallpaper to show.
@@ -71,6 +71,12 @@ pub fn run() {
                     std::process::exit(EXIT_UNLOCKED);
                 }),
             );
+            let mut screen = screen;
+            if config.background == Background::Blur {
+                if let Some(frames) = hwnd.and_then(|h| super::live::start(h, cc.egui_ctx.clone())) {
+                    screen.set_live(frames);
+                }
+            }
             Ok(Box::new(Overlay { screen }))
         }),
     );
