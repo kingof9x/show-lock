@@ -8,6 +8,9 @@ use super::wide;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "Show Lock";
+/// Added to the start-up command, so Show Lock knows Windows started it
+/// (and doesn't open the settings window at every sign-in).
+pub const AUTOSTART_ARG: &str = "--autostart";
 
 pub fn enabled() -> bool {
     let (key, value) = (wide(RUN_KEY), wide(VALUE));
@@ -29,7 +32,7 @@ pub fn set(on: bool) -> Result<(), String> {
     let (key, value) = (wide(RUN_KEY), wide(VALUE));
     let status = if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let command = wide(&format!("\"{}\"", exe.display()));
+        let command = wide(&format!("\"{}\" {AUTOSTART_ARG}", exe.display()));
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -51,5 +54,14 @@ pub fn set(on: bool) -> Result<(), String> {
         Err(format!(
             "Could not change the start-up setting (error {status})."
         ))
+    }
+}
+
+/// Older versions started without `--autostart`, and the program may have
+/// moved (installed after a portable copy): point an existing entry at this
+/// copy, with the argument.
+pub fn refresh() {
+    if enabled() {
+        let _ = set(true);
     }
 }

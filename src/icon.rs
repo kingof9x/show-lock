@@ -1,5 +1,7 @@
-//! A padlock drawn in code, used for the tray icon and the lock screen, so
-//! there are no image files to ship.
+//! A padlock drawn in code, for the tray icon (white or dark to match the
+//! taskbar). The app icon itself is packaging/windows/show-lock.ico.
+
+#![cfg_attr(not(windows), allow(dead_code))]
 
 /// Padlock pixels: `size` × `size` RGBA in the given colour, anti-aliased,
 /// transparent background.
