@@ -2,8 +2,10 @@
 //! once a second, to `lock-windows-log.txt` next to the settings, so a window
 //! hiding under the lock screen can be named after unlocking.
 //!
-//! Only window positions, class names, titles and program names are written,
-//! only on this PC, and the file is started afresh at every lock.
+//! It also saves a few pictures of what is under the lock screen (the lock
+//! screen itself is left out of them) to `lock-shots\`, at the times in
+//! [`SHOTS_AT`]. All of it stays on this PC and is started afresh at every
+//! lock. Remove once the white blob is solved.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -22,6 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// How long to keep watching after locking.
 const WATCH_FOR: Duration = Duration::from_secs(120);
+/// Seconds after locking at which to save a picture of the screen.
+const SHOTS_AT: [u64; 6] = [3, 10, 15, 20, 30, 60];
 
 #[derive(Clone)]
 struct Win {
@@ -41,7 +45,16 @@ fn same_rect(a: &RECT, b: &RECT) -> bool {
 /// Start watching. `primary` is the main screen; `ours` is the lock screen.
 pub fn start(primary: RECT, ours: isize) {
     let path = crate::config::Config::folder().join("lock-windows-log.txt");
+    let shots = crate::config::Config::folder().join("lock-shots");
+    let _ = std::fs::remove_dir_all(&shots);
+    let _ = std::fs::create_dir_all(&shots);
+    // Leave the lock screen out of screen pictures, so they show what's
+    // underneath (the live background does this too).
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(ours as _, 0x11)
+    };
     std::thread::spawn(move || {
+        let mut next_shot = 0;
         let started = Instant::now();
         let mut log = String::new();
         let _ = writeln!(
@@ -79,6 +92,16 @@ pub fn start(primary: RECT, ours: isize) {
                 }
             }
             seen = current;
+            if next_shot < SHOTS_AT.len() && started.elapsed().as_secs() >= SHOTS_AT[next_shot] {
+                let name = format!("after-{:02}s.jpg", SHOTS_AT[next_shot]);
+                let saved = save_shot(&shots.join(&name));
+                let _ = writeln!(
+                    log,
+                    "{t:6.1}s  PICTURE lock-shots\\{name}{}",
+                    if saved { "" } else { " (failed)" }
+                );
+                next_shot += 1;
+            }
             let _ = std::fs::write(&path, &log);
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -197,4 +220,29 @@ fn program(h: HWND) -> String {
         let name = full.rsplit('\\').next().unwrap_or(&full).to_string();
         format!("{name}, pid {pid}")
     }
+}
+
+/// A JPEG of the main screen (without the lock screen) at `path`.
+fn save_shot(path: &std::path::Path) -> bool {
+    let Some(shot) = super::capture::primary_small(1920) else {
+        return false;
+    };
+    let rgb: Vec<u8> = shot
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0]])
+        .collect();
+    let Ok(file) = std::fs::File::create(path) else {
+        return false;
+    };
+    image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 85)
+        .encode(
+            &rgb,
+            shot.width as u32,
+            shot.height as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .is_ok()
 }
