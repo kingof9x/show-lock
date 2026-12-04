@@ -20,18 +20,25 @@ const FRAME: Duration = Duration::from_millis(100);
 /// Captured at this size: the blur hides detail anyway, and it keeps the
 /// cost low.
 const SIZE: i32 = 960;
+/// Not blurred: big enough to read.
+const SHARP_SIZE: i32 = 1920;
 
-/// Start sending blurred frames of what's under `hwnd`. `None` if Windows
+/// Start sending frames (blurred unless `sharp`) of what's under `hwnd`. `None` if Windows
 /// can't leave our window out of captures (the still picture stays).
-pub fn start(hwnd: isize, ctx: egui::Context) -> Option<Receiver<Image>> {
+pub fn start(hwnd: isize, ctx: egui::Context, sharp: bool) -> Option<Receiver<Image>> {
     if unsafe { SetWindowDisplayAffinity(hwnd as _, EXCLUDE_FROM_CAPTURE) } == 0 {
         return None;
     }
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || loop {
         let started = Instant::now();
-        if let Some(shot) = capture::primary_small(SIZE) {
-            let image = blur::blurred_background(&shot.bgra, shot.width, shot.height);
+        let shot = capture::primary_small(if sharp { SHARP_SIZE } else { SIZE });
+        if let Some(shot) = shot {
+            let image = if sharp {
+                blur::sharp(&shot.bgra, shot.width, shot.height)
+            } else {
+                blur::blurred_background(&shot.bgra, shot.width, shot.height)
+            };
             match tx.try_send(image) {
                 Ok(()) => ctx.request_repaint(),
                 // The lock screen hasn't shown the last one yet.

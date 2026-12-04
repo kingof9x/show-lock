@@ -49,6 +49,9 @@ pub enum Background {
     Still,
     /// The desktop wallpaper, so nothing on the screen is shown at all.
     Wallpaper,
+    /// The screen, live and sharp (not blurred): anyone can read it, but
+    /// nobody can use it.
+    Live,
 }
 
 impl Default for Config {
@@ -267,6 +270,8 @@ mod tests {
         assert!(text.contains("background = \"wallpaper\""));
         let still: Config = toml::from_str("background = \"still\"").unwrap();
         assert_eq!(still.background, Background::Still);
+        let live: Config = toml::from_str("background = \"live\"").unwrap();
+        assert_eq!(live.background, Background::Live);
     }
 
     #[test]

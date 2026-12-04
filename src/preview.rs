@@ -62,23 +62,14 @@ impl eframe::App for Preview {
 fn background(mode: Background) -> blur::Image {
     let finish = |bgra: &[u8], w: usize, h: usize| match mode {
         Background::Blur | Background::Still => blur::blurred_background(bgra, w, h),
-        Background::Wallpaper => blur::Image {
-            width: w,
-            height: h,
-            rgba: bgra
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[2], p[1], p[0], 255])
-                .collect(),
-        },
+        Background::Wallpaper | Background::Live => blur::sharp(bgra, w, h),
     };
     if let Some((w, h, bgra)) = std::env::var_os("SHOW_LOCK_PREVIEW_PPM").and_then(read_ppm) {
         return finish(&bgra, w, h);
     }
     #[cfg(windows)]
     match mode {
-        Background::Blur | Background::Still => {
+        Background::Blur | Background::Still | Background::Live => {
             if let Some(shot) = crate::win::capture::primary_screenshot() {
                 return finish(&shot.bgra, shot.width, shot.height);
             }

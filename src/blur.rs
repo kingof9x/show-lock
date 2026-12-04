@@ -24,6 +24,21 @@ pub fn blurred_background(bgra: &[u8], width: usize, height: usize) -> Image {
     img
 }
 
+/// A BGRA screenshot as it is (not blurred), converted to opaque RGBA.
+pub fn sharp(bgra: &[u8], width: usize, height: usize) -> Image {
+    Image {
+        width,
+        height,
+        rgba: bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(width * height)
+            .flat_map(|p| [p[2], p[1], p[0], 255])
+            .collect(),
+    }
+}
+
 /// Average each `factor` × `factor` block into one pixel, converting BGRA to
 /// RGBA with full opacity.
 pub fn downscale_bgra(bgra: &[u8], width: usize, height: usize, factor: usize) -> Image {

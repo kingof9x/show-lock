@@ -1,9 +1,9 @@
 //! Monitor layout and the screenshot of the main screen.
 
-use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject,
+    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject,
     SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
     DIB_RGB_COLORS, HALFTONE, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
@@ -53,19 +53,7 @@ pub fn monitors() -> (RECT, Vec<RECT>) {
     (primary, others)
 }
 
-/// The main screen without the taskbar (Windows' "work area"). The lock
-/// screen covers the taskbar, so a picture of it would only show up as a
-/// bright smudge along the edge of the blurred background.
-fn primary_work_area() -> Option<RECT> {
-    unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        (GetMonitorInfoW(mon, &mut info) != 0).then_some(info.rcWork)
-    }
-}
-
-/// A copy of what the main screen shows right now (without the taskbar).
+/// A copy of what the main screen shows right now.
 pub fn primary_screenshot() -> Option<Shot> {
     grab(None)
 }
@@ -77,7 +65,7 @@ pub fn primary_small(max_side: i32) -> Option<Shot> {
 }
 
 fn grab(max_side: Option<i32>) -> Option<Shot> {
-    let r = primary_work_area().unwrap_or_else(|| monitors().0);
+    let (r, _) = monitors();
     let (sw, sh) = (r.right - r.left, r.bottom - r.top);
     if sw <= 0 || sh <= 0 {
         return None;
