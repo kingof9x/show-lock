@@ -28,6 +28,9 @@ pub fn run() {
         // Capture before our own window exists, so it isn't in the picture.
         Background::Blur | Background::Still => capture::primary_screenshot()
             .map(|s| blur::blurred_background(&s.bgra, s.width, s.height)),
+        Background::Live => {
+            capture::primary_screenshot().map(|s| blur::sharp(&s.bgra, s.width, s.height))
+        }
         // Nothing from the screen at all; a plain colour if there's no
         // wallpaper to show.
         Background::Wallpaper => wallpaper::load(),
@@ -72,8 +75,11 @@ pub fn run() {
                 }),
             );
             let mut screen = screen;
-            if config.background == Background::Blur {
-                if let Some(frames) = hwnd.and_then(|h| super::live::start(h, cc.egui_ctx.clone())) {
+            if matches!(config.background, Background::Blur | Background::Live) {
+                let sharp = config.background == Background::Live;
+                if let Some(frames) =
+                    hwnd.and_then(|h| super::live::start(h, cc.egui_ctx.clone(), sharp))
+                {
                     screen.set_live(frames);
                 }
             }

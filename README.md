@@ -13,6 +13,9 @@ and leaves the other displays playing, untouched and unusable until you unlock.
   your fingerprint (Windows Hello).
 - **Other screens** keep showing what they were showing, but clicks and touches there
   are ignored.
+- **Ctrl+Alt+Del** still works (Windows doesn't let apps block it), but while locked its
+  Sign out, Task Manager, Change a password and power options are hidden, so nobody can end the
+  session from there. Lock stays: it keeps everything playing and needs your Windows password.
 
 Downloads are on the Releases page: **Show-Lock-Setup.exe** installs it (Start menu shortcut,
 uninstall from Settings > Apps), or **Show-Lock-windows.zip** runs it without installing.
