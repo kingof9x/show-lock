@@ -3,6 +3,7 @@
 pub mod accessibility;
 pub mod away;
 pub mod capture;
+pub mod ctrl_alt_del;
 pub mod fingerprint;
 pub mod guard;
 pub mod hello;

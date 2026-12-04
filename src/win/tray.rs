@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::overlay::{EXIT_NO_PASSWORD, EXIT_UNLOCKED};
-use super::{accessibility, wide};
+use super::{accessibility, ctrl_alt_del, wide};
 use crate::config::Config;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -127,6 +127,9 @@ pub fn run() {
     unsafe {
         WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         super::startup::refresh();
+        // Stopped while locked last time (a power cut, say): put the
+        // Ctrl+Alt+Del options back.
+        ctrl_alt_del::restore();
     }
     add_icon();
     register_hotkey();
@@ -323,6 +326,7 @@ fn start_overlay() {
     // The camera is off while locked: it can only ever cause a lock.
     stop_away();
     let saved = accessibility::disable_shortcuts();
+    ctrl_alt_del::hide();
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
     match Command::new(exe)
         .arg("--overlay")
@@ -340,6 +344,7 @@ fn start_overlay() {
         }
         Err(_) => {
             accessibility::restore(&saved);
+            ctrl_alt_del::restore();
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
             sync_away();
             // Couldn't show our lock screen: fall back to the Windows one.
@@ -392,6 +397,7 @@ fn overlay_exited(code: u32) {
     if let Some(saved) = saved {
         accessibility::restore(&saved);
     }
+    ctrl_alt_del::restore();
     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     sync_away();
     if disarming || code == EXIT_UNLOCKED as u32 {
