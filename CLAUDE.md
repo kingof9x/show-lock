@@ -42,8 +42,7 @@ He is not a git expert, so keep his side to: open the PR, test the build, merge.
 6. **Hand off the same way every time.** End with:
    - the PR link
    - the Actions link for the branch: `https://github.com/kingof9x/show-lock/actions?query=branch%3ABRANCH`
-   - the direct download link(s) from the PR (or say it's still building, with the Actions link),
-     plus links for any other file the test steps mention (rule 4)
+   - the direct download link(s) from the PR (or say it's still building, with the Actions link)
    - 2–5 numbered test steps, ending with what he should see if it works
 7. **Releases are Callum's.** He publishes them from Actions → Build and release → Run workflow
    (version box: `next` = last release + 1, a number, or empty for a test build only).
