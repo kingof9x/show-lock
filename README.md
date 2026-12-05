@@ -20,3 +20,4 @@ and leaves the other displays playing, untouched and unusable until you unlock.
 Downloads are on the Releases page: **Show-Lock-Setup.exe** installs it (Start menu shortcut,
 uninstall from Settings > Apps), or **Show-Lock-windows.zip** runs it without installing.
 Show Lock lives in the system tray, by the clock; opening it again shows its settings.
+To update, open Settings > Updates > Check for updates.
