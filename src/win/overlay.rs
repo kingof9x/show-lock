@@ -58,7 +58,6 @@ pub fn run() {
             let hwnd = super::hwnd_of(cc);
             if let Some(h) = hwnd {
                 guard::set_overlay(h);
-                super::window_log::start(primary, h);
             }
             // Fingerprint straight from the reader; the Windows Hello prompt
             // is the fallback when the reader can't be used that way.
