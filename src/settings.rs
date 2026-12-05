@@ -69,6 +69,19 @@ struct Settings {
     /// Heights of the settings and of the button bar, last frame.
     content_h: Option<f32>,
     panel_h: Option<f32>,
+    update: Update,
+}
+
+/// The Updates section.
+enum Update {
+    Idle,
+    Checking(Receiver<Result<Option<crate::update::Release>, String>>),
+    UpToDate,
+    Available(crate::update::Release),
+    Installing(Receiver<Result<(), String>>),
+    /// The installer is running; it closes this window.
+    Started,
+    Failed(String),
 }
 
 enum HelloStatus {
@@ -103,6 +116,7 @@ impl Settings {
             frames: 0,
             away: None,
             away_read: None,
+            update: Update::Idle,
         }
     }
 
@@ -328,6 +342,8 @@ impl eframe::App for Settings {
                     ui.checkbox(&mut self.startup, "Start Show Lock when I sign in to Windows");
                 });
 
+                section(ui, "Updates", |ui| self.update_ui(ui));
+
             });
         });
         self.content_h = Some(scroll.content_size.y);
@@ -336,6 +352,88 @@ impl eframe::App for Settings {
 }
 
 impl Settings {
+    fn update_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::update;
+        let grey = Color32::GRAY;
+        let green = Color32::from_rgb(120, 200, 140);
+        let red = Color32::from_rgb(255, 120, 120);
+        // Pick up a finished check or download.
+        let finished = match &self.update {
+            Update::Checking(rx) => rx.try_recv().ok().map(|r| match r {
+                Ok(Some(release)) => Update::Available(release),
+                Ok(None) => Update::UpToDate,
+                Err(e) => Update::Failed(e),
+            }),
+            Update::Installing(rx) => rx.try_recv().ok().map(|r| match r {
+                Ok(()) => Update::Started,
+                Err(e) => Update::Failed(e),
+            }),
+            _ => None,
+        };
+        if let Some(next) = finished {
+            self.update = next;
+        }
+        if matches!(self.update, Update::Checking(_) | Update::Installing(_)) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        let version = if update::VERSION == "0.0.0" {
+            "This is a test build (not a published version).".to_string()
+        } else {
+            format!("This is version {}.", update::VERSION)
+        };
+        ui.label(RichText::new(version).color(grey));
+        let mut check = false;
+        let mut install = None;
+        match &self.update {
+            Update::Idle => check = ui.button("Check for updates").clicked(),
+            Update::Checking(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking GitHub…");
+                });
+            }
+            Update::UpToDate => {
+                ui.label(RichText::new("✔ You have the newest version.").color(green));
+                check = ui.button("Check again").clicked();
+            }
+            Update::Available(release) => {
+                ui.label(RichText::new(format!("Version {} is available.", release.version)).strong().color(Color32::from_rgb(120, 170, 255)));
+                ui.label(RichText::new("Installing closes Show Lock for a few seconds, then starts the new version. Your password and settings are kept.").small().color(grey));
+                if ui.add(egui::Button::new(RichText::new(format!("Install version {}", release.version)).color(Color32::WHITE)).fill(Color32::from_rgb(70, 110, 210))).clicked() {
+                    install = Some(release.clone());
+                }
+            }
+            Update::Installing(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading the new version…");
+                });
+            }
+            Update::Started => {
+                ui.label(RichText::new("Installing… Show Lock closes and starts again by itself.").color(green));
+            }
+            Update::Failed(e) => {
+                ui.label(RichText::new(e).color(red));
+                check = ui.button("Try again").clicked();
+            }
+        }
+        if check {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::check());
+            });
+            self.update = Update::Checking(rx);
+        }
+        if let Some(release) = install {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::install(&release));
+            });
+            self.update = Update::Installing(rx);
+        }
+    }
+
     fn away_ui(&mut self, ui: &mut egui::Ui) {
         let grey = Color32::GRAY;
         ui.checkbox(&mut self.config.away_lock, "Lock when I walk away (uses the camera)");

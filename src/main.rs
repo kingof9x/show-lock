@@ -21,6 +21,7 @@ mod preview;
 mod settings;
 mod style;
 mod throttle;
+mod update;
 #[cfg(windows)]
 mod win;
 
