@@ -10,6 +10,7 @@
 ;   - an entry in Settings > Apps > Installed apps (name, icon, version, size, Uninstall)
 ;   - installing again (a newer version) closes the running app and replaces it in place
 ;   - settings stay in %APPDATA%\show-lock (kept on uninstall unless you say otherwise)
+;   - /S /RUN (used by Show Lock's "Install update"): no pages, then start the new version
 
 Unicode true
 !include "MUI2.nsh"
@@ -124,6 +125,14 @@ Section "Install"
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" "$0"
+
+  ; Show Lock's own updater runs this silently (/S /RUN): start the new version afterwards.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/RUN" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${EXENAME}"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
