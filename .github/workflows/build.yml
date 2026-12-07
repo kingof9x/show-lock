@@ -113,6 +113,7 @@ jobs:
         with:
           name: Show-Lock-windows
           path: dist/Show Lock
+          retention-days: 7
       - name: Build the installer
         shell: pwsh
         run: |
@@ -131,6 +132,7 @@ jobs:
         with:
           name: Show-Lock-Setup
           path: dist/setup/Show-Lock-Setup.exe
+          retention-days: 7
 
   release:
     needs: [version, windows]
